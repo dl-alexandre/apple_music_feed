@@ -10,6 +10,7 @@ defmodule AppleMusicFeed.TokenCache do
   @refresh_buffer_seconds 60
 
   @doc "Start the cache under a supervisor."
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, :ok, Keyword.put_new(opts, :name, __MODULE__))
   end
@@ -21,6 +22,7 @@ defmodule AppleMusicFeed.TokenCache do
   end
 
   @doc "Forget the cached token."
+  @spec clear(GenServer.server()) :: :ok
   def clear(server \\ __MODULE__) do
     GenServer.call(server, :clear)
   end
