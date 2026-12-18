@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (Unreleased)
+## 0.4.0 (2026-12-18)
 
 ### Added
 - Implement Apple Media Feed export discovery, paginated part listing, and streamed downloads to disk.
