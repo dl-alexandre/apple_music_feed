@@ -11,7 +11,7 @@ Add to your `mix.exs`:
 ```elixir
 defp deps do
   [
-    {:apple_music_feed, "~> 0.3.0"}
+    {:apple_music_feed, "~> 0.3.1"}
   ]
 end
 ```

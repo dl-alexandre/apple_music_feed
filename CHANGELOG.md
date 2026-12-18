@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-18)
 
 ### Security
 
 - Raise the minimum Req, JOSE, Mint and HPAX versions to exclude releases with known advisories.
+
+### Packaging
+
+- Include the changelog and MIT license in the Hex package.
 
 ## 0.3.0 (2026-06-10)
 

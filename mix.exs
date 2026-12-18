@@ -1,7 +1,7 @@
 defmodule AppleMusicFeed.MixProject do
   use Mix.Project
 
-  @version "0.3.0"
+  @version "0.3.1"
   @source_url "https://github.com/dl-alexandre/apple_music_feed"
 
   def project do
@@ -52,7 +52,7 @@ defmodule AppleMusicFeed.MixProject do
     [
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs README.md)
+      files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
