@@ -29,7 +29,7 @@ defmodule AppleMusicFeed.LegacyCatalogTest do
       |> Plug.Conn.resp(200, Jason.encode!(%{"data" => []}))
     end)
 
-    assert {:ok, %{"data" => []}} =
-             apply(AppleMusicFeed, :get_recommendations, [Keyword.put(opts, :limit, 10)])
+    recommendations = Function.capture(AppleMusicFeed, :get_recommendations, 1)
+    assert {:ok, %{"data" => []}} = recommendations.(Keyword.put(opts, :limit, 10))
   end
 end

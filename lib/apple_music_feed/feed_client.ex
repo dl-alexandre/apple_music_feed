@@ -32,7 +32,7 @@ defmodule AppleMusicFeed.FeedClient do
         |> Req.merge(config.req_options)
 
       req
-      |> Req.get(url: endpoint, params: request_opts[:params] || %{})
+      |> Req.get(url: endpoint, redirect: false, params: request_opts[:params] || %{})
       |> normalize()
     end
   end
@@ -42,24 +42,19 @@ defmodule AppleMusicFeed.FeedClient do
     config = Config.load(opts)
     temp_path = temporary_path(destination)
 
-    case File.open(temp_path, [:write, :binary]) do
+    case File.open(temp_path, [:write, :binary, :exclusive]) do
       {:ok, file} ->
-        :ok = File.close(file)
+        try do
+          options = safe_download_options(config.req_options)
 
-        case download_redirects(url, temp_path, safe_download_options(config.req_options), 0) do
-          :ok ->
+          with :ok <- stream_part(file, url, options) do
             case File.rename(temp_path, destination) do
-              :ok ->
-                {:ok, destination}
-
-              {:error, reason} ->
-                File.rm(temp_path)
-                {:error, {:file_error, reason}}
+              :ok -> {:ok, destination}
+              {:error, reason} -> {:error, {:file_error, reason}}
             end
-
-          {:error, _reason} = error ->
-            File.rm(temp_path)
-            error
+          end
+        after
+          File.rm(temp_path)
         end
 
       {:error, reason} ->
@@ -67,18 +62,26 @@ defmodule AppleMusicFeed.FeedClient do
     end
   end
 
-  defp download_redirects(url, temp_path, req_options, redirects) do
+  defp stream_part(file, url, options) do
+    download_redirects(url, IO.binstream(file, :line), options, 0)
+  rescue
+    error in File.Error -> {:error, {:file_error, error.reason}}
+  after
+    File.close(file)
+  end
+
+  defp download_redirects(url, stream, req_options, redirects) do
     with :ok <- validate_export_url(url),
-         {:ok, response} <- request_download(url, temp_path, req_options) do
+         {:ok, response} <- request_download(url, stream, req_options) do
       cond do
         response.status == 200 ->
           :ok
 
         response.status in [301, 302, 303, 307, 308] ->
-          follow_redirect(response, url, temp_path, req_options, redirects)
+          follow_redirect(response, url, stream, req_options, redirects)
 
         true ->
-          {:error, Error.from_http(response.status, response.body)}
+          {:error, Error.from_http(response.status, nil)}
       end
     else
       {:error, %Error{} = error} -> {:error, error}
@@ -86,21 +89,27 @@ defmodule AppleMusicFeed.FeedClient do
     end
   end
 
-  defp follow_redirect(response, url, temp_path, req_options, redirects) do
+  defp follow_redirect(response, url, stream, req_options, redirects) do
     cond do
       redirects >= 5 ->
         {:error, :too_many_redirects}
 
       location = response.headers |> Map.get("location", []) |> List.first() ->
-        next_url = URI.merge(url, location) |> URI.to_string()
-        download_redirects(next_url, temp_path, req_options, redirects + 1)
+        case URI.new(location) do
+          {:ok, uri} ->
+            next_url = URI.merge(url, uri) |> URI.to_string()
+            download_redirects(next_url, stream, req_options, redirects + 1)
+
+          {:error, _} ->
+            {:error, {:download_error, :invalid_export_location}}
+        end
 
       true ->
         {:error, :missing_redirect_location}
     end
   end
 
-  defp request_download(url, temp_path, req_options) do
+  defp request_download(url, stream, req_options) do
     Req.get(
       url,
       Keyword.merge(req_options,
@@ -109,15 +118,16 @@ defmodule AppleMusicFeed.FeedClient do
         redirect: false,
         max_redirects: 0,
         retry: false,
-        into: File.stream!(temp_path, [:write, :binary])
+        compressed: false,
+        into: stream
       )
     )
   end
 
   defp validate_export_url(url) when is_binary(url) do
-    case URI.parse(url) do
-      %URI{scheme: "https", host: host, userinfo: nil, fragment: nil, port: port}
-      when is_binary(host) and port in [nil, 443] ->
+    case URI.new(url) do
+      {:ok, %URI{scheme: "https", host: host, userinfo: nil, fragment: nil, port: 443}}
+      when is_binary(host) and host != "" ->
         :ok
 
       _ ->
@@ -128,21 +138,7 @@ defmodule AppleMusicFeed.FeedClient do
   defp validate_export_url(_), do: {:error, :invalid_export_location}
 
   defp safe_download_options(req_options) do
-    Keyword.drop(req_options, [
-      :auth,
-      :base_url,
-      :cookie_jar,
-      :cookies,
-      :headers,
-      :into,
-      :max_redirects,
-      :params,
-      :redirect,
-      :redirect_trusted,
-      :retry,
-      :url,
-      :url_params
-    ])
+    Keyword.take(req_options, [:plug, :pool_timeout, :receive_timeout])
   end
 
   defp temporary_path(destination) do

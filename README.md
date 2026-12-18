@@ -53,7 +53,7 @@ end)
 
 `get_export_parts/2` fetches one page and returns Apple's response, including `data` and `resources.parts`. `get_all_export_parts/2` follows Apple's relative `next` path and returns expanded part resources with `attributes.exportLocation`. `download_part/3` streams one part to disk, so it does not hold an entire Parquet file in memory.
 
-Apple's `exportLocation` values are temporary signed URLs. Download them promptly. Downloads require HTTPS on port 443, never include the developer token, and follow at most five HTTPS redirects. A new part response should be requested if a signed URL expires.
+Pass only trusted `exportLocation` values from Apple to the downloader. These temporary signed URLs can redirect to another CDN host. Keep them out of logs. Download them promptly. Downloads require HTTPS on port 443, never include the developer token, and follow at most five HTTPS redirects. Request a new part response if a signed URL expires. The downloader retains only `:pool_timeout`, `:receive_timeout`, and the test `:plug` from `:req_options`. Authenticated API requests stop at redirects.
 
 Apple licenses Apple Music Feed data only for publicly promoting Apple Music content within an app. See [Apple's Apple Music Feed documentation](https://developer.apple.com/documentation/applemusicfeed) and review its use restrictions before retaining or processing exports. Feed files use Parquet; this package downloads them but does not include a Parquet reader.
 

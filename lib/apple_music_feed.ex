@@ -73,12 +73,11 @@ defmodule AppleMusicFeed do
   @spec get_all_export_parts(String.t(), opts) :: {:ok, [map()]} | {:error, term()}
   def get_all_export_parts(export_id, opts \\ []) when is_binary(export_id) do
     path = parts_path(export_id)
-    limit = Keyword.get(opts, :limit, 100)
-    offset = Keyword.get(opts, :offset, 0)
-    params = Map.merge(parts_params(opts), %{limit: limit, offset: offset})
+    params = parts_params(opts)
 
-    with {:ok, body} <- FeedClient.get(path, Keyword.put(opts, :params, params)) do
-      collect_parts(body, path, opts, limit, MapSet.new([path]), [part_resources(body)], 1)
+    with {:ok, body} <- FeedClient.get(path, Keyword.put(opts, :params, params)),
+         {:ok, parts} <- part_resources(body) do
+      collect_parts(body, path, opts, params.limit, MapSet.new([path]), [parts], 1)
     end
   end
 
@@ -169,14 +168,15 @@ defmodule AppleMusicFeed do
           true ->
             page_opts = opts |> Keyword.delete(:offset) |> Keyword.put(:params, %{limit: limit})
 
-            with {:ok, next_body} <- FeedClient.get(next, page_opts) do
+            with {:ok, next_body} <- FeedClient.get(next, page_opts),
+                 {:ok, parts} <- part_resources(next_body) do
               collect_parts(
                 next_body,
                 expected_path,
                 opts,
                 limit,
                 MapSet.put(seen, next),
-                [part_resources(next_body) | pages],
+                [parts | pages],
                 page_count + 1
               )
             end
@@ -186,22 +186,31 @@ defmodule AppleMusicFeed do
 
   defp part_resources(%{"data" => data, "resources" => %{"parts" => resources}})
        when is_list(data) and is_map(resources) do
-    Enum.map(data, fn reference -> Map.get(resources, reference["id"], reference) end)
+    data
+    |> Enum.map(fn
+      %{"id" => id} = reference -> Map.get(resources, id, reference)
+      _ -> nil
+    end)
+    |> validate_parts()
   end
 
   defp part_resources(%{"resources" => %{"parts" => resources}}) when is_map(resources),
-    do: Map.values(resources)
+    do: validate_parts(Map.values(resources))
 
-  defp part_resources(%{"data" => data}) when is_list(data), do: data
-  defp part_resources(_), do: []
+  defp part_resources(%{"data" => data}) when is_list(data), do: validate_parts(data)
+  defp part_resources(_), do: {:error, :invalid_parts_response}
+
+  defp validate_parts(parts) do
+    if Enum.all?(parts, &is_map/1), do: {:ok, parts}, else: {:error, :invalid_parts_response}
+  end
 
   defp next_path(%{"next" => next}) when is_binary(next), do: next
   defp next_path(%{"links" => %{"next" => next}}) when is_binary(next), do: next
   defp next_path(_), do: nil
 
   defp valid_parts_next?(next, expected_path) do
-    case URI.parse(next) do
-      %URI{scheme: nil, host: nil, userinfo: nil, path: ^expected_path, fragment: nil} -> true
+    case URI.new(next) do
+      {:ok, %URI{scheme: nil, authority: nil, path: ^expected_path, fragment: nil}} -> true
       _ -> false
     end
   end

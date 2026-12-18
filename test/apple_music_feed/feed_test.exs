@@ -141,11 +141,67 @@ defmodule AppleMusicFeed.FeedTest do
     assert Enum.map(parts, & &1["id"]) == ["part-0", "part-1"]
   end
 
+  test "signed metadata requests stop before redirects", %{bypass: bypass, opts: opts} do
+    Bypass.expect_once(bypass, "GET", "/v1/feed/album/latest", fn conn ->
+      conn |> Plug.Conn.put_resp_header("location", "/other") |> Plug.Conn.resp(302, "")
+    end)
+
+    assert {:error, %AppleMusicFeed.Error{status: 302}} =
+             AppleMusicFeed.get_latest_export(
+               "album",
+               Keyword.put(opts, :req_options, redirect: true)
+             )
+  end
+
+  test "a malformed second page cannot silently truncate an export", %{bypass: bypass, opts: opts} do
+    Bypass.expect(bypass, fn conn ->
+      case Plug.Conn.fetch_query_params(conn).query_params["offset"] do
+        "0" ->
+          json(conn, %{"data" => [%{"id" => "a"}], "next" => "/v1/feed/exports/x/parts?offset=1"})
+
+        "1" ->
+          json(conn, %{"data" => [nil], "resources" => %{"parts" => %{}}})
+      end
+    end)
+
+    assert {:error, :invalid_parts_response} = AppleMusicFeed.get_all_export_parts("x", opts)
+  end
+
+  test "a failed redirect preserves an existing file and leaves no partial download" do
+    Req.Test.stub(AppleMusicFeed.MalformedRedirect, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("location", "https://cdn.example:invalid/path")
+      |> Plug.Conn.resp(302, "")
+    end)
+
+    destination = temporary_destination("original")
+    File.write!(destination, "original")
+    on_exit(fn -> File.rm(destination) end)
+    opts = [req_options: [plug: {Req.Test, AppleMusicFeed.MalformedRedirect}]]
+
+    assert {:error, {:download_error, :invalid_export_location}} =
+             AppleMusicFeed.download_part(
+               "https://media-feed.cdn-apple.com/part",
+               destination,
+               opts
+             )
+
+    assert File.read!(destination) == "original"
+
+    assert [] ==
+             Path.wildcard(
+               Path.join(Path.dirname(destination), ".#{Path.basename(destination)}.*.part")
+             )
+  end
+
   test "download streams a signed part without forwarding configured authorization", %{opts: opts} do
     Req.Test.stub(AppleMusicFeed.Download, fn conn ->
       assert conn.scheme == :https
       assert conn.host == "media-feed.cdn-apple.com"
       assert Plug.Conn.get_req_header(conn, "authorization") == []
+      assert Plug.Conn.get_req_header(conn, "cookie") == []
+      assert Plug.Conn.get_req_header(conn, "accept-encoding") == []
+      assert conn.query_string == "accessKey=signed-download-key"
       Plug.Conn.resp(conn, 200, "PAR1 test parquet bytes")
     end)
 
@@ -155,7 +211,9 @@ defmodule AppleMusicFeed.FeedTest do
     options =
       Keyword.put(opts, :req_options,
         plug: {Req.Test, AppleMusicFeed.Download},
-        headers: [{"authorization", "Bearer must-not-leak"}]
+        params: %{credential: "must-not-leak"},
+        auth: {:bearer, "must-not-leak"},
+        headers: [{"authorization", "Bearer must-not-leak"}, {"cookie", "private"}]
       )
 
     part = %{

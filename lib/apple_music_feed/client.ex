@@ -43,7 +43,7 @@ defmodule AppleMusicFeed.Client do
         end
 
       req
-      |> Req.get(url: endpoint, params: request_opts[:params] || %{})
+      |> Req.get(url: endpoint, redirect: false, params: request_opts[:params] || %{})
       |> normalize()
     end
   end
