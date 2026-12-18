@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0 (Unreleased)
+
+### Added
+- Implement Apple Media Feed export discovery, paginated part listing, and streamed downloads to disk.
+- Add `:feed_base_url` with the documented `https://api.media.apple.com` default while retaining the legacy catalog `:base_url`.
+- Add bounded HTTPS-only redirects for expiring `exportLocation` URLs without forwarding authorization headers.
+
+### Changed
+- Keep the former catalog functions and configuration available as deprecated compatibility calls; personalized recommendations now use `/v1/me/recommendations` and the `music-user-token` header.
+- Document the migration to `apple_music_api` for online catalog requests.
+
 ## 0.3.1 (2026-12-18)
 
 ### Security

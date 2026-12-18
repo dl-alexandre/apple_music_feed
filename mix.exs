@@ -1,7 +1,7 @@
 defmodule AppleMusicFeed.MixProject do
   use Mix.Project
 
-  @version "0.3.1"
+  @version "0.4.0"
   @source_url "https://github.com/dl-alexandre/apple_music_feed"
 
   def project do
@@ -45,7 +45,7 @@ defmodule AppleMusicFeed.MixProject do
   defp elixirc_paths(_), do: ["lib"]
 
   defp description do
-    "Elixir client for Apple Music feed and editorial catalog discovery APIs."
+    "Elixir client for Apple Music Feed bulk export discovery, pagination, and streaming downloads."
   end
 
   defp package do
@@ -63,8 +63,9 @@ defmodule AppleMusicFeed.MixProject do
       source_ref: "v#{@version}",
       groups_for_modules: [
         Auth: [AppleMusicFeed.Config, AppleMusicFeed.Token, AppleMusicFeed.TokenCache],
-        HTTP: [AppleMusicFeed.Client],
+        HTTP: [AppleMusicFeed.Client, AppleMusicFeed.FeedClient],
         API: [AppleMusicFeed],
+        Compatibility: [AppleMusicFeed.LegacyCatalog],
         Errors: [AppleMusicFeed.Error]
       ]
     ]

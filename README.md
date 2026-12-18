@@ -1,83 +1,79 @@
 # AppleMusicFeed
 
-Elixir client for the editorial and catalog discovery portions of the [Apple Music API](https://developer.apple.com/documentation/applemusicapi).
+Elixir client for Apple's [Apple Music Feed](https://developer.apple.com/documentation/applemusicfeed), the bulk export service for Apple Music catalog metadata. Apple Music Feed is accessed through the Apple Media Feed API at `https://api.media.apple.com` and returns export metadata, paginated Parquet parts, and short-lived download URLs.
 
-This package is centered around chart and storefront browsing, plus fetching known Apple Music resources by ID.
+For online catalog searches, resource lookups, charts, and user recommendations, use [`apple_music_api`](https://github.com/dl-alexandre/apple_music_api). This package remains independent and does not depend on that sibling checkout.
 
 ## Installation
 
-Add to your `mix.exs`:
+Add to `mix.exs`:
 
 ```elixir
 defp deps do
   [
-    {:apple_music_feed, "~> 0.3.1"}
+    {:apple_music_feed, "~> 0.4.0"}
   ]
 end
 ```
 
 ## Configuration
 
+Apple Music Feed requests use an Apple developer token signed with your Media Services key:
+
 ```elixir
 config :apple_music_feed,
   team_id: System.get_env("APPLE_TEAM_ID"),
-  key_id: System.get_env("APPLE_MUSIC_FEED_KEY_ID"),
-  private_key_path: System.get_env("APPLE_MUSIC_FEED_PRIVATE_KEY_PATH"),
-  storefront: "us"
+  key_id: System.get_env("MUSIC_KEY_ID"),
+  private_key_path: System.get_env("MUSIC_PRIVATE_KEY_PATH"),
+  feed_base_url: "https://api.media.apple.com"
 ```
 
-Supported options:
+Use `private_key:` instead of `private_key_path:` to provide the PEM contents. The `:feed_base_url` option defaults to the documented Apple Media Feed host and can be overridden per call for mocked tests.
 
-- `team_id` - Apple Developer Team ID
-- `key_id` - Maps/Media services key ID with Music access
-- `private_key` - inline `.p8` contents
-- `private_key_path` - path to the `.p8` file
-- `base_url` - defaults to `https://api.music.apple.com`
-- `storefront` - defaults to `us`
-- `token_ttl_seconds` - defaults to package setting
+For compatibility, the existing `:base_url`, `:storefront`, `:token_ttl_seconds`, and `:req_options` settings remain available. `:base_url` continues to mean `https://api.music.apple.com` for deprecated catalog calls; it does not change the new feed host.
 
-## Quick Start
+## Request an export
+
+The supported feed IDs are `album`, `song`, `artist`, `popularityTopChartAlbums`, and `popularityTopChartSongs`.
 
 ```elixir
-# Charts by storefront
-{:ok, charts} = AppleMusicFeed.get_charts(storefront: "us", types: ["songs", "albums"])
+{:ok, latest} = AppleMusicFeed.get_latest_export("album")
+export = hd(latest["data"])
 
-# Genres
-{:ok, genres} = AppleMusicFeed.get_genres()
+{:ok, parts} = AppleMusicFeed.get_all_export_parts(export["id"], limit: 100)
 
-# Editorial mixes / stations
-{:ok, mixes} = AppleMusicFeed.get_editorial_mixes(limit: 10)
+File.mkdir_p!("tmp/apple-music")
 
-# Recommendations
-{:ok, recs} = AppleMusicFeed.get_recommendations(limit: 10)
+Enum.with_index(parts)
+|> Enum.each(fn {part, index} ->
+  destination = "tmp/apple-music/album-#{index}.parquet"
+  {:ok, ^destination} = AppleMusicFeed.download_part(part, destination)
+end)
 ```
 
-## Fetching Known IDs
+`get_export_parts/2` fetches one page and returns Apple's response, including `data` and `resources.parts`. `get_all_export_parts/2` follows Apple's relative `next` path and returns expanded part resources with `attributes.exportLocation`. `download_part/3` streams one part to disk, so it does not hold an entire Parquet file in memory.
 
-Some Apple Music feed-style operations are fetch-by-ID, not list-all endpoints.
+Apple's `exportLocation` values are temporary signed URLs. Download them promptly. Downloads require HTTPS on port 443, never include the developer token, and follow at most five HTTPS redirects. A new part response should be requested if a signed URL expires.
 
-```elixir
-AppleMusicFeed.get_featured_playlists(["pl.5ee8333dbe944d9f9f9c49b8de10d6c5"])
-AppleMusicFeed.get_new_releases(["310730204"])
-AppleMusicFeed.get_top_songs(["900083885"])
-AppleMusicFeed.get_playlist("pl.123456789")
-AppleMusicFeed.get_playlist_tracks("pl.123456789", limit: 25)
-```
+Apple licenses Apple Music Feed data only for publicly promoting Apple Music content within an app. See [Apple's Apple Music Feed documentation](https://developer.apple.com/documentation/applemusicfeed) and review its use restrictions before retaining or processing exports. Feed files use Parquet; this package downloads them but does not include a Parquet reader.
 
-## Live Testing
+## Migration from 0.3.x catalog calls
 
-The shared media integration script covers this package too:
+The 0.3.x methods still work with their previous signatures and catalog configuration, but are deprecated. Move catalog work to `apple_music_api`:
 
-```bash
-cd apple_music_api
-source .env && elixir test_media_apis.exs
-```
+| Existing `AppleMusicFeed` call | Replacement in `apple_music_api` |
+| --- | --- |
+| `get_charts(opts)` | `AppleMusicAPI.get_charts(opts)` |
+| `get_featured_playlists(ids, opts)` | `AppleMusicAPI.get_featured_playlists(ids, opts)` |
+| `get_new_releases(ids, opts)` | `AppleMusicAPI.get_new_releases(ids, opts)` |
+| `get_top_songs(ids, opts)` | `AppleMusicAPI.get_top_songs(ids, opts)` |
+| `get_genres(opts)` | `AppleMusicAPI.get_genres(opts)` |
+| `get_editorial_mixes(opts)` | `AppleMusicAPI.get_editorial_mixes(opts)` (`get_stations/1`) |
+| `get_recommendations(opts)` | `AppleMusicAPI.get_recommendations(opts)` |
+| `get_playlist(id, opts)` | `AppleMusicAPI.get_playlist(id, opts)` |
+| `get_playlist_tracks(id, opts)` | `AppleMusicAPI.get_playlist_tracks(id, opts)` |
 
-## Notes
-
-- Use `get_charts/1` for discovery.
-- Use the ID-based helpers when you already know the playlist, album, or song IDs.
-- Tokens are cached in `AppleMusicFeed.TokenCache`.
+The former `get_featured_playlists/2` and `get_new_releases/2` calls only fetch the IDs supplied; they do not discover editorial rows or new releases. The old `get_editorial_mixes/1` call fetches catalog stations. The replacement keeps those behaviors explicit. Personalized recommendations require `user_token:`, which is sent in Apple's `music-user-token` header.
 
 ## License
 

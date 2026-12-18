@@ -1,279 +1,228 @@
 defmodule AppleMusicFeed do
   @moduledoc """
-  Elixir client for the [Apple Music Feed API](https://developer.apple.com/documentation/applemusicapi).
+  Elixir client for Apple Music Feed bulk exports through Apple's Apple Media Feed API.
 
-  Access Apple Music's editorial content including:
-  - Curated playlists and charts
-  - Editorial stories and featured content
-  - Genre-specific recommendations
-  - New releases and top charts
+  The feed provides daily Parquet catalog exports. The API client discovers the latest
+  export, pages through its parts, and streams a part to a local file:
 
-  ## Quick Start
+      {:ok, latest} = AppleMusicFeed.get_latest_export("album")
+      export_id = hd(latest["data"])["id"]
+      {:ok, parts} = AppleMusicFeed.get_all_export_parts(export_id)
+      {:ok, path} = AppleMusicFeed.download_part(hd(parts), "tmp/albums.parquet")
 
-      AppleMusicFeed.get_charts(storefront: "us", types: ["songs", "playlists"])
-      AppleMusicFeed.get_featured_playlists(storefront: "us")
-      AppleMusicFeed.get_new_releases(storefront: "us")
+  Apple Music Feed uses `https://api.media.apple.com`. `:feed_base_url` can override
+  that host for testing. The old `:base_url` option remains the catalog host for
+  compatibility calls; its default is `https://api.music.apple.com`.
 
   ## Configuration
 
       config :apple_music_feed,
         team_id: System.get_env("APPLE_TEAM_ID"),
         key_id: System.get_env("MUSIC_KEY_ID"),
-        private_key: System.get_env("MUSIC_PRIVATE_KEY"),
-        base_url: "https://api.music.apple.com",
-        storefront: "us"
+        private_key_path: System.get_env("MUSIC_PRIVATE_KEY_PATH"),
+        feed_base_url: "https://api.media.apple.com"
 
-  Every function also accepts per-call `opts` that override the application config.
+  Apple Music Feed is licensed by Apple for publicly promoting Apple Music content
+  within an app. Review Apple's terms before using or retaining export data.
+
+  The catalog methods from versions through 0.3.x remain available as deprecated
+  compatibility calls. New online catalog integrations should use `apple_music_api`.
+  See the README migration table for call mappings.
   """
 
-  alias AppleMusicFeed.{Client, Config, Token}
+  alias AppleMusicFeed.{FeedClient, LegacyCatalog, Token}
 
   @type opts :: keyword()
   @type response :: {:ok, map()} | {:error, term()}
 
-  @doc "Return a cached Apple Music Feed **access token** (after JWT generation)."
+  @feed_ids ["album", "song", "artist", "popularityTopChartAlbums", "popularityTopChartSongs"]
+
+  @doc "Return a generated Apple developer token."
   @spec token(opts) :: {:ok, String.t()} | {:error, term()}
   def token(opts \\ []), do: Token.access_token(opts)
 
+  @doc "Fetch metadata for the latest export of a documented Apple Music Feed dataset."
+  @spec get_latest_export(String.t(), opts) :: response
+  def get_latest_export(feed_id, opts \\ []) when is_binary(feed_id) do
+    if feed_id in @feed_ids do
+      FeedClient.get("/v1/feed/#{feed_id}/latest", opts)
+    else
+      {:error, {:invalid_feed_id, feed_id}}
+    end
+  end
+
   @doc """
-  Get Apple Music charts for a storefront.
+  Fetch one page of export part resources.
 
-  ## Parameters
-
-    - `opts`:
-      - `:storefront` - Storefront code (e.g., "us", "gb", "jp")
-      - `:types` - Chart types to retrieve ("songs", "albums", "playlists", "music-videos")
-      - `:genre` - Optional genre ID for genre-specific charts
-      - `:limit` - Maximum results per type (1-100)
-
-  ## Examples
-
-      AppleMusicFeed.get_charts(types: ["songs", "albums"])
-      AppleMusicFeed.get_charts(storefront: "gb", types: ["playlists"], limit: 20)
+  The documented endpoint accepts `:limit` and `:offset`; defaults are 100 and 0.
+  `resources.parts` contains each part's `attributes.exportLocation`.
   """
+  @spec get_export_parts(String.t(), opts) :: response
+  def get_export_parts(export_id, opts \\ []) when is_binary(export_id) do
+    params = parts_params(opts)
+    FeedClient.get(parts_path(export_id), Keyword.put(opts, :params, params))
+  end
+
+  @doc """
+  Fetch every page of parts for an export and return the expanded part resources.
+
+  Pagination follows Apple's `next` path and repeats the requested `:limit` on each
+  page. The helper stops on a repeated/invalid path rather than following an
+  unexpected location.
+  """
+  @spec get_all_export_parts(String.t(), opts) :: {:ok, [map()]} | {:error, term()}
+  def get_all_export_parts(export_id, opts \\ []) when is_binary(export_id) do
+    path = parts_path(export_id)
+    limit = Keyword.get(opts, :limit, 100)
+    offset = Keyword.get(opts, :offset, 0)
+    params = Map.merge(parts_params(opts), %{limit: limit, offset: offset})
+
+    with {:ok, body} <- FeedClient.get(path, Keyword.put(opts, :params, params)) do
+      collect_parts(body, path, opts, limit, MapSet.new([path]), [part_resources(body)], 1)
+    end
+  end
+
+  @doc """
+  Stream a feed part to `destination` without buffering the Parquet file in memory.
+
+  Accepts an `exportLocation` URL or an expanded part resource returned by
+  `get_all_export_parts/2`. Only HTTPS URLs on the default HTTPS port are accepted.
+  Downloads are unauthenticated because `exportLocation` is a time-limited signed
+  URL. Redirects are followed manually, without credentials, and are limited to five.
+  """
+  @spec download_part(map() | String.t(), Path.t(), opts) ::
+          {:ok, Path.t()} | {:error, term()}
+  def download_part(part_or_url, destination, opts \\ []) when is_binary(destination) do
+    with {:ok, url} <- export_location(part_or_url) do
+      FeedClient.download(url, destination, opts)
+    end
+  end
+
+  @doc """
+  Compatibility call from `apple_music_feed` 0.3.x. Use
+  `AppleMusicAPI.get_charts/1` from the `apple_music_api` package.
+  """
+  @deprecated "Use AppleMusicAPI.get_charts/1 from apple_music_api."
   @spec get_charts(opts) :: response
-  def get_charts(opts \\ []) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    types = Keyword.get(opts, :types, ["songs"])
-    genre = Keyword.get(opts, :genre, nil)
-    limit = Keyword.get(opts, :limit, nil)
+  def get_charts(opts \\ []), do: LegacyCatalog.get_charts(opts)
 
-    params = %{
-      types: Enum.join(types, ",")
-    }
-
-    params = if genre, do: Map.put(params, :genre, genre), else: params
-    params = if limit, do: Map.put(params, :limit, limit), else: params
-
-    Client.get("/v1/catalog/#{storefront}/charts", params: params)
-  end
-
-  @doc """
-  Get featured playlists by their IDs.
-
-  Apple Music doesn't have a "list all playlists" endpoint. Instead,
-  you fetch specific curated playlists by their IDs. Common featured playlists
-  include "Today's Hits", "New Music Daily", etc.
-
-  ## Parameters
-
-    - `playlist_ids` - List of playlist IDs to fetch (required)
-    - `opts`:
-      - `:storefront` - Storefront code (default from config or "us")
-      - `:limit` - Maximum results (1-100, default 10)
-
-  ## Examples
-
-      # Fetch specific curated playlists
-      AppleMusicFeed.get_featured_playlists(["pl.5ee8333dbe944d9f9f9c49b8de10d6c5"])
-      AppleMusicFeed.get_featured_playlists(["pl.5ee8333dbe944d9f9f9c49b8de10d6c5", "pl.3b23b71f436f40cf86503603a0f89312"])
-  """
+  @doc "Use `AppleMusicAPI.get_featured_playlists/2` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_featured_playlists/2 from apple_music_api."
   @spec get_featured_playlists([String.t()], opts) :: response
-  def get_featured_playlists(playlist_ids, opts \\ []) when is_list(playlist_ids) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
+  def get_featured_playlists(playlist_ids, opts \\ []) when is_list(playlist_ids),
+    do: LegacyCatalog.get_featured_playlists(playlist_ids, opts)
 
-    Client.get("/v1/catalog/#{storefront}/playlists",
-      params: %{
-        ids: Enum.join(playlist_ids, ","),
-        limit: length(playlist_ids)
-      }
-    )
-  end
-
-  @doc """
-  Get new releases albums by their IDs.
-
-  Apple Music doesn't have a "list all new releases" endpoint. Instead,
-  you fetch specific albums by their IDs. Use charts to discover new music.
-
-  ## Parameters
-
-    - `album_ids` - List of album IDs to fetch (required)
-    - `opts`:
-      - `:storefront` - Storefront code (default from config or "us")
-
-  ## Examples
-
-      AppleMusicFeed.get_new_releases(["310730204", "1587056230"])
-  """
+  @doc "Use `AppleMusicAPI.get_new_releases/2` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_new_releases/2 from apple_music_api."
   @spec get_new_releases([String.t()], opts) :: response
-  def get_new_releases(album_ids, opts \\ []) when is_list(album_ids) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
+  def get_new_releases(album_ids, opts \\ []) when is_list(album_ids),
+    do: LegacyCatalog.get_new_releases(album_ids, opts)
 
-    Client.get("/v1/catalog/#{storefront}/albums",
-      params: %{
-        ids: Enum.join(album_ids, ",")
-      }
-    )
-  end
-
-  @doc """
-  Get top songs by their IDs or use `get_charts/1` for chart listings.
-
-  Apple Music doesn't have a "list all songs" endpoint. To get top songs,
-  either fetch specific songs by ID or use the charts endpoint.
-
-  ## Parameters
-
-    - `song_ids` - List of song IDs to fetch (required)
-    - `opts`:
-      - `:storefront` - Storefront code (default from config or "us")
-
-  ## Examples
-
-      AppleMusicFeed.get_top_songs(["900083885", "1586110551"])
-
-  ## See Also
-
-      `get_charts/1` - For chart-based song discovery
-  """
+  @doc "Use `AppleMusicAPI.get_top_songs/2` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_top_songs/2 from apple_music_api."
   @spec get_top_songs([String.t()], opts) :: response
-  def get_top_songs(song_ids, opts \\ []) when is_list(song_ids) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
+  def get_top_songs(song_ids, opts \\ []) when is_list(song_ids),
+    do: LegacyCatalog.get_top_songs(song_ids, opts)
 
-    Client.get("/v1/catalog/#{storefront}/songs",
-      params: %{
-        ids: Enum.join(song_ids, ",")
-      }
-    )
-  end
-
-  @doc """
-  Get all available genres.
-
-  ## Parameters
-
-    - `opts`:
-      - `:storefront` - Storefront code
-
-  ## Examples
-
-      AppleMusicFeed.get_genres()
-  """
+  @doc "Use `AppleMusicAPI.get_genres/1` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_genres/1 from apple_music_api."
   @spec get_genres(opts) :: response
-  def get_genres(opts \\ []) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    Client.get("/v1/catalog/#{storefront}/genres")
-  end
+  def get_genres(opts \\ []), do: LegacyCatalog.get_genres(opts)
 
-  @doc """
-  Get editorial mixes/curated stations for a storefront.
-
-  ## Parameters
-
-    - `opts`:
-      - `:storefront` - Storefront code
-      - `:limit` - Maximum results (1-100, default 10)
-
-  ## Examples
-
-      AppleMusicFeed.get_editorial_mixes()
-      AppleMusicFeed.get_editorial_mixes(storefront: "us", limit: 20)
-  """
+  @doc "Use `AppleMusicAPI.get_editorial_mixes/1` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_editorial_mixes/1 from apple_music_api."
   @spec get_editorial_mixes(opts) :: response
-  def get_editorial_mixes(opts \\ []) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    limit = Keyword.get(opts, :limit, 10)
+  def get_editorial_mixes(opts \\ []), do: LegacyCatalog.get_editorial_mixes(opts)
 
-    Client.get("/v1/catalog/#{storefront}/stations", params: %{limit: limit})
-  end
-
-  @doc """
-  Get Apple Music recommendations for a storefront.
-
-  ## Parameters
-
-    - `opts`:
-      - `:storefront` - Storefront code
-      - `:limit` - Maximum results (1-100, default 10)
-      - `:user_token` - User token for personalized recommendations (optional)
-
-  ## Examples
-
-      AppleMusicFeed.get_recommendations()
-      AppleMusicFeed.get_recommendations(storefront: "us", limit: 25)
-  """
+  @doc "Use `AppleMusicAPI.get_recommendations/1` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_recommendations/1 from apple_music_api."
   @spec get_recommendations(opts) :: response
-  def get_recommendations(opts \\ []) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    limit = Keyword.get(opts, :limit, 10)
+  def get_recommendations(opts \\ []), do: LegacyCatalog.get_recommendations(opts)
 
-    Client.get("/v1/catalog/#{storefront}/recommendations", params: %{limit: limit})
-  end
-
-  @doc """
-  Get a specific playlist by ID.
-
-  ## Parameters
-
-    - `id` - Playlist ID
-    - `opts`:
-      - `:storefront` - Storefront code
-
-  ## Examples
-
-      AppleMusicFeed.get_playlist("pl.123456789")
-  """
+  @doc "Use `AppleMusicAPI.get_playlist/2` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_playlist/2 from apple_music_api."
   @spec get_playlist(String.t(), opts) :: response
-  def get_playlist(id, opts \\ []) when is_binary(id) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    Client.get("/v1/catalog/#{storefront}/playlists/#{id}")
-  end
+  def get_playlist(id, opts \\ []) when is_binary(id), do: LegacyCatalog.get_playlist(id, opts)
 
-  @doc """
-  Get tracks from a specific playlist.
-
-  ## Parameters
-
-    - `id` - Playlist ID
-    - `opts`:
-      - `:storefront` - Storefront code
-      - `:limit` - Maximum results (1-100)
-      - `:offset` - Pagination offset
-
-  ## Examples
-
-      AppleMusicFeed.get_playlist_tracks("pl.123456789")
-  """
+  @doc "Use `AppleMusicAPI.get_playlist_tracks/2` from `apple_music_api`."
+  @deprecated "Use AppleMusicAPI.get_playlist_tracks/2 from apple_music_api."
   @spec get_playlist_tracks(String.t(), opts) :: response
-  def get_playlist_tracks(id, opts \\ []) when is_binary(id) do
-    config = Config.load(opts)
-    storefront = Keyword.get(opts, :storefront, config.storefront)
-    limit = Keyword.get(opts, :limit, nil)
-    offset = Keyword.get(opts, :offset, nil)
+  def get_playlist_tracks(id, opts \\ []) when is_binary(id),
+    do: LegacyCatalog.get_playlist_tracks(id, opts)
 
-    params = %{}
-    params = if limit, do: Map.put(params, :limit, limit), else: params
-    params = if offset, do: Map.put(params, :offset, offset), else: params
+  defp collect_parts(body, expected_path, opts, limit, seen, pages, page_count) do
+    case next_path(body) do
+      nil ->
+        {:ok, pages |> Enum.reverse() |> List.flatten()}
 
-    Client.get("/v1/catalog/#{storefront}/playlists/#{id}/tracks", params: params)
+      _next when page_count >= 10_000 ->
+        {:error, :too_many_pages}
+
+      next ->
+        cond do
+          not valid_parts_next?(next, expected_path) ->
+            {:error, :invalid_next_page}
+
+          MapSet.member?(seen, next) ->
+            {:error, :pagination_loop}
+
+          true ->
+            page_opts = opts |> Keyword.delete(:offset) |> Keyword.put(:params, %{limit: limit})
+
+            with {:ok, next_body} <- FeedClient.get(next, page_opts) do
+              collect_parts(
+                next_body,
+                expected_path,
+                opts,
+                limit,
+                MapSet.put(seen, next),
+                [part_resources(next_body) | pages],
+                page_count + 1
+              )
+            end
+        end
+    end
   end
+
+  defp part_resources(%{"data" => data, "resources" => %{"parts" => resources}})
+       when is_list(data) and is_map(resources) do
+    Enum.map(data, fn reference -> Map.get(resources, reference["id"], reference) end)
+  end
+
+  defp part_resources(%{"resources" => %{"parts" => resources}}) when is_map(resources),
+    do: Map.values(resources)
+
+  defp part_resources(%{"data" => data}) when is_list(data), do: data
+  defp part_resources(_), do: []
+
+  defp next_path(%{"next" => next}) when is_binary(next), do: next
+  defp next_path(%{"links" => %{"next" => next}}) when is_binary(next), do: next
+  defp next_path(_), do: nil
+
+  defp valid_parts_next?(next, expected_path) do
+    case URI.parse(next) do
+      %URI{scheme: nil, host: nil, userinfo: nil, path: ^expected_path, fragment: nil} -> true
+      _ -> false
+    end
+  end
+
+  defp parts_params(opts) do
+    params = opts |> Keyword.get(:params, %{}) |> Map.new()
+
+    params
+    |> Map.put(:limit, Keyword.get(opts, :limit, Map.get(params, :limit, 100)))
+    |> Map.put(:offset, Keyword.get(opts, :offset, Map.get(params, :offset, 0)))
+  end
+
+  defp parts_path(export_id), do: "/v1/feed/exports/#{encode_segment(export_id)}/parts"
+
+  defp encode_segment(value), do: URI.encode(value, &URI.char_unreserved?/1)
+
+  defp export_location(url) when is_binary(url), do: {:ok, url}
+
+  defp export_location(%{"attributes" => %{"exportLocation" => url}}) when is_binary(url),
+    do: {:ok, url}
+
+  defp export_location(%{"exportLocation" => url}) when is_binary(url), do: {:ok, url}
+  defp export_location(_), do: {:error, :missing_export_location}
 end

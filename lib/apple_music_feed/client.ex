@@ -13,7 +13,8 @@ defmodule AppleMusicFeed.Client do
     :base_url,
     :storefront,
     :token_ttl_seconds,
-    :req_options
+    :req_options,
+    :user_token
   ]
 
   @doc """
@@ -31,6 +32,15 @@ defmodule AppleMusicFeed.Client do
           headers: [{"authorization", "Bearer #{token}"}]
         )
         |> Req.merge(config.req_options)
+
+      req =
+        case Keyword.get(config_opts, :user_token) do
+          user_token when is_binary(user_token) and user_token != "" ->
+            Req.Request.put_header(req, "music-user-token", user_token)
+
+          _ ->
+            req
+        end
 
       req
       |> Req.get(url: endpoint, params: request_opts[:params] || %{})

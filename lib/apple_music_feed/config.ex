@@ -2,6 +2,7 @@ defmodule AppleMusicFeed.Config do
   @moduledoc false
 
   @default_base_url "https://api.music.apple.com"
+  @default_feed_base_url "https://api.media.apple.com"
   @default_ttl 20 * 60
 
   defstruct [
@@ -10,6 +11,7 @@ defmodule AppleMusicFeed.Config do
     :private_key,
     :private_key_path,
     :base_url,
+    :feed_base_url,
     :storefront,
     :token_ttl_seconds,
     :req_options
@@ -21,6 +23,7 @@ defmodule AppleMusicFeed.Config do
           private_key: String.t() | nil,
           private_key_path: String.t() | nil,
           base_url: String.t(),
+          feed_base_url: String.t(),
           storefront: String.t(),
           token_ttl_seconds: pos_integer(),
           req_options: keyword()
@@ -41,6 +44,7 @@ defmodule AppleMusicFeed.Config do
       private_key: fetch(merged, :private_key),
       private_key_path: fetch(merged, :private_key_path),
       base_url: Keyword.get(merged, :base_url, @default_base_url),
+      feed_base_url: Keyword.get(merged, :feed_base_url, @default_feed_base_url),
       storefront: Keyword.get(merged, :storefront, "us"),
       token_ttl_seconds: Keyword.get(merged, :token_ttl_seconds, @default_ttl),
       req_options: Keyword.get(merged, :req_options, [])
