@@ -158,28 +158,19 @@ defmodule AppleMusicFeed do
         {:error, :too_many_pages}
 
       next ->
-        cond do
-          not valid_parts_next?(next, expected_path) ->
-            {:error, :invalid_next_page}
-
-          MapSet.member?(seen, next) ->
-            {:error, :pagination_loop}
-
-          true ->
-            page_opts = opts |> Keyword.delete(:offset) |> Keyword.put(:params, %{limit: limit})
-
-            with {:ok, next_body} <- FeedClient.get(next, page_opts),
-                 {:ok, parts} <- part_resources(next_body) do
-              collect_parts(
-                next_body,
-                expected_path,
-                opts,
-                limit,
-                MapSet.put(seen, next),
-                [parts | pages],
-                page_count + 1
-              )
-            end
+        with :ok <- validate_next_page(next, expected_path, seen),
+             page_opts = opts |> Keyword.delete(:offset) |> Keyword.put(:params, %{limit: limit}),
+             {:ok, next_body} <- FeedClient.get(next, page_opts),
+             {:ok, parts} <- part_resources(next_body) do
+          collect_parts(
+            next_body,
+            expected_path,
+            opts,
+            limit,
+            MapSet.put(seen, next),
+            [parts | pages],
+            page_count + 1
+          )
         end
     end
   end
@@ -207,6 +198,14 @@ defmodule AppleMusicFeed do
   defp next_path(%{"next" => next}) when is_binary(next), do: next
   defp next_path(%{"links" => %{"next" => next}}) when is_binary(next), do: next
   defp next_path(_), do: nil
+
+  defp validate_next_page(next, expected_path, seen) do
+    cond do
+      not valid_parts_next?(next, expected_path) -> {:error, :invalid_next_page}
+      MapSet.member?(seen, next) -> {:error, :pagination_loop}
+      true -> :ok
+    end
+  end
 
   defp valid_parts_next?(next, expected_path) do
     case URI.new(next) do
